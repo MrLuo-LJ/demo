@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+  PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+  "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dashboard.mapper.MedicineErpMapper">
+
+    <select id="countActiveMedicines" resultType="long">
+        SELECT COUNT(*)
+        FROM stock_medicines
+        WHERE COALESCE(del_flag, '0') = '0'
+          AND COALESCE(status, '0') = '0'
+    </select>
+
+    <select id="countLowStock" resultType="long">
+        SELECT COUNT(*)
+        FROM stock_medicines
+        WHERE COALESCE(del_flag, '0') = '0'
+          AND COALESCE(status, '0') = '0'
+          AND medicines_stock_num &lt; medicines_stock_danger_num
+    </select>
+
+    <select id="countPendingPurchases" resultType="long">
+        SELECT COUNT(*) FROM stock_purchase WHERE status = '2'
+    </select>
+
+    <select id="sumMonthlyPurchases" resultType="java.math.BigDecimal">
+        SELECT COALESCE(SUM(purchase_trade_total_amount), 0)
+        FROM stock_purchase
+        WHERE create_time &gt;= DATE_FORMAT(CURDATE(), '%Y-%m-01')
+          AND create_time &lt; DATE_FORMAT(CURDATE() + INTERVAL 1 MONTH, '%Y-%m-01')
+          AND COALESCE(status, '') &lt;&gt; '5'
+    </select>
+
+    <select id="selectLowStock" resultType="map">
+        SELECT medicines_id AS medicineId,
+               medicines_number AS medicineNumber,
+               medicines_name AS medicineName,
+               medicines_type AS medicineType,
+               medicines_stock_num AS stock,
+               medicines_stock_danger_num AS dangerStock
+        FROM stock_medicines
+        WHERE COALESCE(del_flag, '0') = '0'
+          AND COALESCE(status, '0') = '0'
+          AND medicines_stock_num &lt; medicines_stock_danger_num
+        ORDER BY medicines_stock_num ASC
+        LIMIT 10
+    </select>
+
+    <select id="selectRecentPurchases" resultType="map">
+        SELECT p.purchase_id AS purchaseId,
+               p.provider_id AS providerId,
+               s.provider_name AS providerName,
+               p.purchase_trade_total_amount AS amount,
+               p.status,
+               p.create_time AS createTime
+        FROM stock_purchase p
+        LEFT JOIN stock_provider s ON CAST(s.provider_id AS CHAR) = p.provider_id
+        ORDER BY p.create_time DESC
+        LIMIT 8
+    </select>
+
+    <select id="selectInboundTrend" resultType="map">
+        SELECT DATE(create_time) AS date,
+               COUNT(*) AS batchCount,
+               COALESCE(SUM(trade_total_amount), 0) AS amount
+        FROM stock_inventory_log
+        WHERE create_time &gt;= CURDATE() - INTERVAL 6 DAY
+        GROUP BY DATE(create_time)
+        ORDER BY date
+    </select>
+
+    <select id="selectSuppliers" resultType="map">
+        SELECT provider_id AS id,
+               provider_name AS name,
+               provider_address AS address,
+               contact_name AS contactName,
+               contact_mobile AS contactPhone,
+               'SUPPLIER' AS nodeType
+        FROM stock_provider
+        WHERE COALESCE(del_flag, '0') = '0'
+          AND COALESCE(status, '0') = '0'
+        ORDER BY provider_name
+    </select>
+
+    <select id="selectProducers" resultType="map">
+        SELECT producer_id AS id,
+               producer_name AS name,
+               producer_address AS address,
+               producer_person AS contactName,
+               producer_tel AS contactPhone,
+               'PRODUCER' AS nodeType
+        FROM stock_producer
+        WHERE COALESCE(status, '0') = '0'
+        ORDER BY producer_name
+    </select>
+
+    <select id="selectMedicineProducerEdges" resultType="map">
+        SELECT CONCAT('MEDICINE:', m.medicines_id) AS sourceId,
+               m.medicines_name AS sourceName,
+               'MEDICINE' AS sourceType,
+               CONCAT('PRODUCER:', p.producer_id) AS targetId,
+               p.producer_name AS targetName,
+               'PRODUCED_BY' AS relationType
+        FROM stock_medicines m
+        LEFT JOIN stock_producer p ON CAST(p.producer_id AS CHAR) = m.producer_id
+        WHERE COALESCE(m.del_flag, '0') = '0'
+        <if test="medicineId != null">AND m.medicines_id = #{medicineId}</if>
+        ORDER BY m.medicines_id
+        LIMIT 300
+    </select>
+
+    <select id="selectMedicinePurchaseEdges" resultType="map">
+        SELECT CONCAT('MEDICINE:', i.medicines_id) AS sourceId,
+               COALESCE(i.medicines_name, m.medicines_name) AS sourceName,
+               'MEDICINE' AS sourceType,
+               CONCAT('PURCHASE:', o.purchase_id) AS targetId,
+               o.purchase_id AS targetName,
+               'IN_PURCHASE' AS relationType,
+               o.purchase_id AS referenceId,
+               i.batch_number AS batchNumber
+        FROM stock_purchase_item i
+        JOIN stock_purchase o ON o.purchase_id = i.purchase_id
+        LEFT JOIN stock_medicines m ON m.medicines_id = i.medicines_id
+        <where><if test="medicineId != null">i.medicines_id = #{medicineId}</if></where>
+        ORDER BY o.create_time DESC
+        LIMIT 500
+    </select>
+
+    <select id="selectPurchaseSupplierEdges" resultType="map">
+        SELECT CONCAT('PURCHASE:', o.purchase_id) AS sourceId,
+               o.purchase_id AS sourceName,
+               'PURCHASE' AS sourceType,
+               CONCAT('SUPPLIER:', s.provider_id) AS targetId,
+               s.provider_name AS targetName,
+               'SUPPLIED_BY' AS relationType
+        FROM stock_purchase o
+        LEFT JOIN stock_provider s ON CAST(s.provider_id AS CHAR) = o.provider_id
+        <where>
+            <if test="medicineId != null">
+                EXISTS (SELECT 1 FROM stock_purchase_item i
+                        WHERE i.purchase_id = o.purchase_id AND i.medicines_id = #{medicineId})
+            </if>
+        </where>
+        ORDER BY o.create_time DESC
+        LIMIT 500
+    </select>
+
+    <select id="selectWarehouseSummary" resultType="map">
+        SELECT COUNT(*) AS medicineCount,
+               COALESCE(SUM(CASE WHEN medicines_stock_num &lt; medicines_stock_danger_num THEN 1 ELSE 0 END), 0) AS lowStockCount,
+               COALESCE(SUM(CASE WHEN shelf_life IS NOT NULL AND production_date IS NOT NULL
+                    AND DATE_ADD(production_date, INTERVAL shelf_life DAY) &lt;= CURDATE() + INTERVAL 90 DAY
+                    THEN 1 ELSE 0 END), 0) AS expiringCount
+        FROM stock_medicines
+        WHERE COALESCE(del_flag, '0') = '0'
+          AND COALESCE(status, '0') = '0'
+    </select>
+</mapper>

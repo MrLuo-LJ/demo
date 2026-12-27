@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="DataSourcePerFileMappings">
+    <file url="file://$PROJECT_DIR$/db/mysql/sys_user.sql" value="4263fa3c-9309-4198-9224-95d7a837945b" />
+    <file url="file://$PROJECT_DIR$/src/main/resources/mapper/MedicineErpMapper.xml" value="4263fa3c-9309-4198-9224-95d7a837945b" />
+  </component>
+</project>
